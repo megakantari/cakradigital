@@ -948,15 +948,29 @@
 
     // ==================== 2. STATE GLOBAL & PENYIMPANAN PERMANEN ====================
     let activeCharts = [];
+    const DEFAULT_GOOGLE_SHEET_URL = 'https://script.google.com/macros/s/AKfycbzlR1gePaOjY0xZw5UsiKxl1OMVcOoXzATQrYUn2NTgvzG2l_I177YkvAWYySJmbtrBdQ/exec';
 
     let state = {
       className: '5B',
       guruPin: 'GURU5B',
       kepsekPin: 'KEPSEK5B',
+      googleSheetUrl: DEFAULT_GOOGLE_SHEET_URL,
+      lastCloudSync: '',
       role: null, // 'guru' | 'siswa' | 'orangtua' | 'kepsek'
       currentStudent: null,
       parentDisplayName: '',
       activeTab: 'dashboard',
+      studentSearchQuery: '',
+      bankFilterCategory: 'all',
+      bankFilterStamp: 'all',
+      historyFilterStudent: '',
+      historyFilterStamp: '',
+      historyFilterCategory: '',
+      historyFilterDate: '',
+      reportPeriod: 'semua',
+      reportTabMode: 'stempel',
+      selectedHabitDate: '',
+      selectedHabitStudentId: 's01',
       students: [],
       categories: [],
       activities: [],
@@ -967,19 +981,7 @@
       parentAppreciations: [],
       teacherParentMessages: [],
       habitLogs: {},
-      auditLogs: [],
-      // UI filter states
-      selectedHabitStudentId: 's01',
-      selectedHabitDate: '',
-      reportTabMode: 'stempel',
-      reportPeriod: 'mingguan',
-      studentSearchQuery: '',
-      historyFilterStudent: '',
-      historyFilterStamp: '',
-      historyFilterCategory: '',
-      historyFilterDate: '',
-      bankFilterCategory: 'all',
-      bankFilterStamp: 'all'
+      auditLogs: []
     };
 
     function getTodayStr() {
@@ -997,12 +999,14 @@
       return `${parts[2]}/${parts[1]}/${parts[0]}`;
     }
 
-    function saveToPermanentStorage() {
+    function saveToPermanentStorage(skipCloudSync = false) {
       try {
         const payload = {
           className: state.className,
           guruPin: state.guruPin || 'GURU5B',
           kepsekPin: state.kepsekPin || 'KEPSEK5B',
+          googleSheetUrl: state.googleSheetUrl || DEFAULT_GOOGLE_SHEET_URL,
+          lastCloudSync: state.lastCloudSync || '',
           students: state.students,
           categories: state.categories,
           activities: state.activities,
@@ -1016,10 +1020,97 @@
           auditLogs: state.auditLogs
         };
         localStorage.setItem(STORAGE_KEY, JSON.stringify(payload));
+        if (!skipCloudSync && state.googleSheetUrl) {
+          pushDataToGoogleSheet(true);
+        }
       } catch (e) {
         console.error('Gagal menyimpan ke localStorage:', e);
       }
     }
+
+    async function pushDataToGoogleSheet(silent = false) {
+      const url = (state.googleSheetUrl || DEFAULT_GOOGLE_SHEET_URL).trim();
+      if (!url) {
+        if (!silent) showToast('Masukkan URL Web App Google Sheets terlebih dahulu!', 'warning');
+        return;
+      }
+      try {
+        const bodyPayload = JSON.stringify({
+          action: 'syncAll',
+          data: {
+            className: state.className,
+            guruPin: state.guruPin || 'GURU5B',
+            kepsekPin: state.kepsekPin || 'KEPSEK5B',
+            students: state.students,
+            activities: state.activities,
+            habitLogs: state.habitLogs,
+            reflections: state.reflections,
+            missions: state.missions
+          }
+        });
+        await fetch(url, {
+          method: 'POST',
+          mode: 'no-cors',
+          headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+          body: bodyPayload
+        });
+        state.lastCloudSync = new Date().toLocaleString('id-ID');
+        saveToPermanentStorage(true);
+        if (!silent) {
+          showToast('Data berhasil dikirim ke Google Sheets!', 'success');
+          renderAppContent();
+        }
+      } catch (err) {
+        console.error('Gagal sync ke Google Sheets:', err);
+        if (!silent) showToast('Gagal terhubung ke Google Sheets. Periksa URL Web App.', 'error');
+      }
+    }
+
+    async function pullDataFromGoogleSheet(silent = false) {
+      const url = (state.googleSheetUrl || DEFAULT_GOOGLE_SHEET_URL).trim();
+      if (!url) {
+        if (!silent) showToast('Masukkan URL Web App Google Sheets terlebih dahulu!', 'warning');
+        return;
+      }
+      try {
+        const sep = url.includes('?') ? '&' : '?';
+        const res = await fetch(`${url}${sep}action=getAll`);
+        const json = await res.json();
+        if (json && json.status === 'ok' && json.data) {
+          const d = json.data;
+          if (d.className) state.className = d.className;
+          if (d.guruPin) state.guruPin = d.guruPin;
+          if (d.kepsekPin) state.kepsekPin = d.kepsekPin;
+          if (Array.isArray(d.students) && d.students.length > 0) state.students = d.students;
+          if (Array.isArray(d.activities) && d.activities.length > 0) state.activities = d.activities;
+          if (d.habitLogs && typeof d.habitLogs === 'object' && Object.keys(d.habitLogs).length > 0) state.habitLogs = d.habitLogs;
+          if (Array.isArray(d.reflections) && d.reflections.length > 0) state.reflections = d.reflections;
+          if (Array.isArray(d.missions) && d.missions.length > 0) state.missions = d.missions;
+          state.lastCloudSync = new Date().toLocaleString('id-ID');
+          saveToPermanentStorage(true);
+          updateClassBrandTitles();
+          if (!silent) {
+            renderAppContent();
+            showToast('Data terbaru berhasil dimuat dari Google Sheets!', 'success');
+          }
+        } else if (!silent) {
+          showToast(json?.message || 'Respons Google Sheets tidak valid.', 'error');
+        }
+      } catch (err) {
+        console.error('Gagal memuat dari Google Sheets:', err);
+        if (!silent) showToast('Gagal menarik data dari Google Sheets. Pastikan akses Web App diatur ke "Anyone".', 'error');
+      }
+    }
+
+    window.saveGoogleSheetUrlSetting = function() {
+      const input = document.getElementById('input-google-sheet-url');
+      const val = input ? input.value.trim() : DEFAULT_GOOGLE_SHEET_URL;
+      state.googleSheetUrl = val || DEFAULT_GOOGLE_SHEET_URL;
+      addAuditLog('Guru', 'Konfigurasi Cloud', 'Memperbarui URL Web App Google Sheets');
+      saveToPermanentStorage(true);
+      renderAppContent();
+      showToast('URL Google Sheets berhasil disimpan!', 'success');
+    };
 
     function addAuditLog(actor, action, detail) {
       state.auditLogs.unshift({
@@ -1047,6 +1138,8 @@
         state.className = loaded.className || '5B';
         state.guruPin = loaded.guruPin || 'GURU5B';
         state.kepsekPin = loaded.kepsekPin || 'KEPSEK5B';
+        state.googleSheetUrl = loaded.googleSheetUrl || DEFAULT_GOOGLE_SHEET_URL;
+        state.lastCloudSync = loaded.lastCloudSync || '';
         state.students = loaded.students;
         state.categories = (loaded.categories && loaded.categories.length >= 18) ? loaded.categories : JSON.parse(JSON.stringify(INITIAL_CATEGORIES));
         state.activities = loaded.activities || [];
@@ -1062,6 +1155,7 @@
         state.className = '5B';
         state.guruPin = 'GURU5B';
         state.kepsekPin = 'KEPSEK5B';
+        state.googleSheetUrl = DEFAULT_GOOGLE_SHEET_URL;
         state.students = JSON.parse(JSON.stringify(DEFAULT_27_STUDENTS));
         state.categories = JSON.parse(JSON.stringify(INITIAL_CATEGORIES));
         state.missions = JSON.parse(JSON.stringify(INITIAL_MISSIONS));
@@ -2949,29 +3043,72 @@
 
     function renderSecurityBackupPage() {
       const cls = state.className || '5B';
+      const sheetUrl = state.googleSheetUrl || DEFAULT_GOOGLE_SHEET_URL;
+
       return `
         <div class="space-y-6">
-          <div class="bg-white rounded-3xl p-6 border-2 border-purple-200 space-y-4">
-            <h2 class="text-2xl font-display font-bold text-purple-950">🛡️ Pengaturan Kelas, Pencadangan & Riwayat Sistem</h2>
-            <div class="flex flex-wrap gap-3">
-              <button onclick="openEditClassNameModal()" class="btn-3d px-4 py-2.5 rounded-2xl bg-purple-600 text-white font-display font-bold text-xs">✏️ Ubah Nama Kelas (${cls})</button>
-              <button onclick="switchTab('pin_manager')" class="btn-3d px-4 py-2.5 rounded-2xl bg-amber-500 text-white font-display font-bold text-xs">🔑 Kelola PIN & Kode Akses</button>
-              <button onclick="downloadJsonBackup()" class="btn-3d px-4 py-2.5 rounded-2xl bg-emerald-600 text-white font-display font-bold text-xs">💾 Unduh Cadangan JSON</button>
+          <!-- Sinkronisasi Cloud Google Sheets -->
+          <div class="bg-white rounded-3xl p-6 border-2 border-emerald-300 shadow-xs space-y-4">
+            <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+              <div>
+                <span class="px-3 py-1 rounded-full bg-emerald-100 text-emerald-900 text-[11px] font-extrabold">☁️ DATABASE CLOUD GOOGLE SHEETS AKTIF</span>
+                <h2 class="text-2xl font-display font-bold text-purple-950 mt-1">🔗 Koneksi Web App Google Sheets</h2>
+                <p class="text-xs font-semibold text-slate-600">Seluruh perubahan data siswa, stempel, ceklis 7 KAIH, dan refleksi otomatis disinkronkan ke Google Sheets Anda.</p>
+              </div>
+              <div class="text-left sm:text-right">
+                <p class="text-[11px] font-extrabold text-emerald-700">Sinkronisasi Terakhir:</p>
+                <p class="text-xs font-bold text-slate-700">${state.lastCloudSync || 'Siap Sinkronisasi'}</p>
+              </div>
+            </div>
+
+            <div class="space-y-2">
+              <label class="block text-xs font-extrabold text-purple-900">URL Web App Google Apps Script (<code>/exec</code>)</label>
+              <div class="flex flex-col sm:flex-row gap-2">
+                <input id="input-google-sheet-url" type="url" value="${sheetUrl}" class="flex-1 px-4 py-2.5 rounded-2xl border-2 border-emerald-200 bg-emerald-50/40 font-mono text-xs text-slate-800" />
+                <button onclick="saveGoogleSheetUrlSetting()" class="btn-3d px-4 py-2.5 rounded-2xl bg-purple-600 hover:bg-purple-700 text-white font-display font-bold text-xs">
+                  💾 Simpan URL
+                </button>
+              </div>
+            </div>
+
+            <div class="flex flex-wrap gap-2 pt-1">
+              <button onclick="pushDataToGoogleSheet(false)" class="btn-3d px-4 py-2.5 rounded-2xl bg-emerald-600 hover:bg-emerald-700 text-white font-display font-bold text-xs">
+                ⬆️ Kirim & Simpan ke Google Sheets Sekarang
+              </button>
+              <button onclick="pullDataFromGoogleSheet(false)" class="btn-3d px-4 py-2.5 rounded-2xl bg-sky-600 hover:bg-sky-700 text-white font-display font-bold text-xs">
+                ⬇️ Muat Data Terbaru dari Google Sheets
+              </button>
             </div>
           </div>
 
-          <div class="bg-white rounded-3xl p-5 border-2 border-purple-200 space-y-3">
-            <h3 class="font-display font-bold text-lg text-purple-950">📋 Log Audit & Riwayat Perubahan</h3>
-            <div class="space-y-2 max-h-80 overflow-y-auto">
-              ${state.auditLogs.map(l => `
-                <div class="p-3 rounded-2xl bg-slate-50 border border-slate-200 text-xs flex flex-col sm:flex-row sm:items-center justify-between gap-1">
-                  <div>
-                    <span class="font-extrabold text-purple-800">[${l.actor}] ${l.action}:</span>
-                    <span class="font-semibold text-slate-700">${l.detail}</span>
+          <!-- Cadangan JSON Lokal & Log Keamanan -->
+          <div class="grid grid-cols-1 lg:grid-cols-2 gap-6">
+            <div class="bg-white rounded-3xl p-6 border-2 border-purple-200 space-y-4">
+              <h3 class="font-display font-bold text-lg text-purple-950">💾 Cadangan Data Offline (JSON) & Identitas Kelas</h3>
+              <p class="text-xs font-semibold text-slate-600">Unduh salinan cadangan penuh kelas ${cls} ke perangkat Anda atau pulihkan dari file cadangan.</p>
+              <div class="flex flex-wrap gap-2">
+                <button onclick="openEditClassNameModal()" class="btn-3d px-4 py-2.5 rounded-2xl bg-indigo-100 text-indigo-900 font-display font-bold text-xs">
+                  ✏️ Ubah Nama Kelas (${cls})
+                </button>
+                <button onclick="downloadJsonBackup()" class="btn-3d px-4 py-2.5 rounded-2xl bg-amber-500 text-white font-display font-bold text-xs">
+                  📥 Unduh Backup JSON
+                </button>
+              </div>
+            </div>
+
+            <div class="bg-white rounded-3xl p-6 border-2 border-purple-200 space-y-3">
+              <h3 class="font-display font-bold text-lg text-purple-950">🛡️ Log Audit Keamanan Sistem</h3>
+              <div class="max-h-52 overflow-y-auto space-y-2 pr-1">
+                ${state.auditLogs.slice(0, 15).map(l => `
+                  <div class="p-2.5 rounded-xl bg-slate-50 border border-slate-200 text-xs">
+                    <div class="flex justify-between font-extrabold text-purple-900">
+                      <span>${l.actor} — ${l.action}</span>
+                      <span class="text-[10px] text-slate-400">${l.timestamp}</span>
+                    </div>
+                    <p class="text-[11px] text-slate-600 mt-0.5">${l.detail}</p>
                   </div>
-                  <span class="text-[11px] text-slate-400 font-bold">${l.timestamp}</span>
-                </div>
-              `).join('')}
+                `).join('')}
+              </div>
             </div>
           </div>
         </div>
@@ -2979,203 +3116,189 @@
     }
 
     window.downloadJsonBackup = function() {
-      const cls = state.className || '5B';
-      const dataStr = JSON.stringify({
-        exportedAt: new Date().toISOString(),
-        className: cls,
-        guruPin: state.guruPin || 'GURU5B',
-        kepsekPin: state.kepsekPin || 'KEPSEK5B',
-        students: state.students,
-        activities: state.activities,
-        reflections: state.reflections,
-        missions: state.missions,
-        habitLogs: state.habitLogs
-      }, null, 2);
-      const blob = new Blob([dataStr], { type: 'application/json' });
+      const blob = new Blob([localStorage.getItem(STORAGE_KEY) || '{}'], { type: 'application/json' });
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;
-      a.download = `Cadangan_CAKRA_${cls}_${getTodayStr()}.json`;
+      a.download = `Backup_CAKRA_${state.className || '5B'}_${getTodayStr()}.json`;
       a.click();
       URL.revokeObjectURL(url);
       showToast('File cadangan JSON berhasil diunduh!', 'success');
     };
 
-    // ==================== 11. REKAPITULASI, DESKRIPSI KARAKTER & LAPORAN PDF/EXCEL ====================
-    function getFilteredActivitiesByPeriod(period) {
+    // ==================== 11. REKAPITULASI, DESKRIPSI KARAKTER & EKSPOR PDF / EXCEL ====================
+    function getFilteredActivitiesByPeriod() {
+      const today = getTodayStr();
       const now = new Date();
-      const todayStr = getTodayStr();
       return state.activities.filter(a => {
         if (!a.date) return false;
-        if (period === 'harian') return a.date === todayStr;
-        const d = new Date(a.date);
-        const diffDays = Math.floor((now - d) / (1000 * 60 * 60 * 24));
-        if (period === 'mingguan') return diffDays <= 7;
-        if (period === 'bulanan') return diffDays <= 31;
-        return true; // semester
+        if (state.reportPeriod === 'harian') return a.date === today;
+        if (state.reportPeriod === 'mingguan') {
+          const diffDays = (now - new Date(a.date)) / (1000 * 60 * 60 * 24);
+          return diffDays >= 0 && diffDays <= 7;
+        }
+        if (state.reportPeriod === 'bulanan') {
+          return a.date.slice(0, 7) === today.slice(0, 7);
+        }
+        return true;
       });
     }
 
-    function buildStudentCharacterNarrative(st, acts) {
-      const hijau = acts.filter(a => a.stamp === 'hijau').length;
-      const biru = acts.filter(a => a.stamp === 'biru').length;
-      const kuning = acts.filter(a => a.stamp === 'kuning').length;
-      const merah = acts.filter(a => a.stamp === 'merah').length;
-      const pts = acts.reduce((sum, a) => sum + (Number(a.points) || 0), 0);
+    function buildStudentCharacterDescription(student, stats, studentActs) {
+      const posActs = studentActs.filter(a => a.points > 0);
+      const negActs = studentActs.filter(a => a.points < 0);
+      const catCounts = {};
+      posActs.forEach(a => {
+        const cleanCat = (a.categoryName || '').replace(/^\d+\.\s*/, '');
+        catCounts[cleanCat] = (catCounts[cleanCat] || 0) + 1;
+      });
+      const topCats = Object.entries(catCounts).sort((a, b) => b[1] - a[1]).slice(0, 2).map(x => x[0]);
 
-      const posCats = [...new Set(acts.filter(a => a.points > 0).map(a => a.categoryName.replace(/^\d+\.\s*/, '')))];
-      const negCats = [...new Set(acts.filter(a => a.points < 0).map(a => a.categoryName.replace(/^\d+\.\s*/, '')))];
-
-      let desc = `Ananda ${st.name} memperoleh total ${pts} bintang (${hijau} Hijau, ${biru} Biru). `;
-      if (posCats.length > 0) {
-        desc += `Menunjukkan karakter positif menonjol pada aspek ${posCats.slice(0, 2).join(' dan ')}. `;
-      } else {
-        desc += `Terus didorong untuk aktif menunjukkan pembiasaan karakter positif di kelas. `;
+      if (studentActs.length === 0) {
+        return `Ananda ${student.name} menunjukkan perilaku keseharian yang stabil di kelas dan terus didorong untuk aktif menunjukkan inisiatif kebaikan.`;
       }
-      if (kuning + merah > 0 && negCats.length > 0) {
-        desc += `Perlu bimbingan berkelanjutan pada aspek ${negCats.slice(0, 2).join(' dan ')}.`;
+      let desc = `Ananda ${student.name} mengumpulkan ${stats.totalStars} bintang (${stats.hijauCount} stempel hijau, ${stats.biruCount} stempel biru). `;
+      if (topCats.length > 0) {
+        desc += `Kekuatan karakter menonjol pada aspek ${topCats.join(' dan ')}. `;
+      }
+      if (negActs.length > 0) {
+        desc += `Perlu pendampingan ringan pada ${negActs.length} catatan pembiasaan agar semakin konsisten.`;
       } else {
-        desc += `Konsisten menjaga perilaku santun dan tertib.`;
+        desc += `Konsisten menjaga sikap positif dan menjadi teladan baik bagi teman sebaya.`;
       }
       return desc;
     }
 
-    function buildClassCharacterSummary(acts, period) {
-      const cls = state.className || '5B';
-      const posActs = acts.filter(a => a.points > 0);
-      const negActs = acts.filter(a => a.points < 0);
-      const catCounts = {};
-      posActs.forEach(a => {
-        const clean = a.categoryName.replace(/^\d+\.\s*/, '');
-        catCounts[clean] = (catCounts[clean] || 0) + 1;
-      });
-      const topCats = Object.entries(catCounts).sort((a, b) => b[1] - a[1]).slice(0, 3).map(x => x[0]);
-      return `Pada periode ${period}, peserta didik Kelas ${cls} mencatatkan ${posActs.length} aksi karakter positif dengan kekuatan utama pada ${topCats.length > 0 ? topCats.join(', ') : 'pembiasaan disiplin dan kepedulian kelas'}. Terdapat ${negActs.length} catatan perilaku yang sedang dalam pendampingan guru secara persuasif dan edukatif.`;
-    }
-
     function get7KaihRecapRows() {
-      return state.students.map(st => {
-        const studentLogs = state.habitLogs[st.id] || {};
-        const dates = Object.keys(studentLogs);
-        let schoolChecksTotal = 0;
-        let homeChecksTotal = 0;
-        let sholatChecksTotal = 0;
+      return state.students.map(s => {
+        const logsByDate = state.habitLogs[s.id] || {};
+        const dates = Object.keys(logsByDate);
+        const habitTotals = [0, 0, 0, 0, 0, 0, 0];
+        let schoolChecks = 0;
+        let homeChecks = 0;
+        let prayerChecks = 0;
 
-        const habitCounts = SEVEN_HABITS.map(h => {
-          let c = 0;
-          dates.forEach(d => {
-            const entry = studentLogs[d] || {};
-            if (isHabitCompletedOnDate(entry, h)) c++;
+        dates.forEach(dt => {
+          const entry = logsByDate[dt] || {};
+          SEVEN_HABITS.forEach((h, idx) => {
+            if (isHabitCompletedOnDate(entry, h)) habitTotals[idx]++;
             const sub = countSubChecksOnDate(entry, h);
-            schoolChecksTotal += sub.school;
-            homeChecksTotal += sub.home;
+            schoolChecks += sub.school;
+            homeChecks += sub.home;
             if (h.id === 'h2') {
-              // Hitung sholat di sekolah (index 0,1) + sholat 5 waktu di rumah (index 0..4)
-              if (entry['h2_school_0']) sholatChecksTotal++;
-              if (entry['h2_school_1']) sholatChecksTotal++;
-              for (let i = 0; i < 5; i++) {
-                if (entry[`h2_home_${i}`]) sholatChecksTotal++;
-              }
+              prayerChecks += sub.school + sub.home;
             }
           });
-          return c;
         });
 
-        const totalChecks = habitCounts.reduce((a, b) => a + b, 0);
-        const activeDays = dates.filter(d => {
-          const entry = studentLogs[d] || {};
-          return SEVEN_HABITS.some(h => isHabitCompletedOnDate(entry, h));
-        }).length;
-        const predikat = totalChecks >= 14 ? 'Sangat Membudaya' : totalChecks >= 7 ? 'Berkembang Baik' : totalChecks > 0 ? 'Mulai Terbiasa' : 'Perlu Motivasi';
-        const desc = `Ananda ${st.name} aktif ${activeDays} hari (${totalChecks} kebiasaan; ${schoolChecksTotal} ceklis sekolah, ${homeChecksTotal} ceklis rumah, ${sholatChecksTotal}x sholat tercatat) — ${predikat}.`;
-        return { st, habitCounts, totalChecks, activeDays, schoolChecksTotal, homeChecksTotal, sholatChecksTotal, predikat, desc };
+        const totalHabitDone = habitTotals.reduce((a, b) => a + b, 0);
+        const predikat = totalHabitDone >= 28 ? 'Sangat Membudaya 🌟' : totalHabitDone >= 14 ? 'Berkembang Baik 🚀' : totalHabitDone >= 1 ? 'Mulai Terbiasa 🌱' : 'Belum Terisi';
+        const desc = totalHabitDone === 0
+          ? `Belum terdapat catatan ceklis 7 Kebiasaan Anak Indonesia Hebat untuk ananda ${s.name}.`
+          : `Ananda ${s.name} aktif dalam ${dates.length} hari pencatatan (${schoolChecks} ceklis sekolah, ${homeChecks} ceklis rumah, dan ${prayerChecks} ceklis pembiasaan ibadah/sholat).`;
+
+        return {
+          student: s,
+          activeDays: dates.length,
+          habitTotals,
+          schoolChecks,
+          homeChecks,
+          prayerChecks,
+          totalHabitDone,
+          predikat,
+          desc
+        };
       });
     }
 
     function renderReportsPage() {
       const cls = state.className || '5B';
-      const mode = state.reportTabMode || 'stempel';
-      const period = state.reportPeriod || 'mingguan';
-      const periodActs = getFilteredActivitiesByPeriod(period);
-      const classSummary = buildClassCharacterSummary(periodActs, period);
+      const periodActs = getFilteredActivitiesByPeriod();
+      const totalPos = periodActs.filter(a => a.points > 0).length;
+      const totalNeg = periodActs.filter(a => a.points < 0).length;
+
+      const classNarrative = `Pada periode laporan ini, siswa kelas ${cls} mencatat ${periodActs.length} aktivitas karakter dengan ${totalPos} aksi perilaku positif dan ${totalNeg} catatan pembinaan. Secara umum, budaya saling menolong, kebersihan kelas, serta kepatuhan terhadap kesepakatan kelas berkembang dengan sangat baik.`;
+
+      const is7KaihTab = state.reportTabMode === '7kaih';
+      const kaihRows = is7KaihTab ? get7KaihRecapRows() : [];
 
       return `
         <div class="space-y-6">
           <div class="bg-white rounded-3xl p-6 border-2 border-purple-200 space-y-4">
             <div class="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
               <div>
-                <h2 class="text-2xl font-display font-bold text-purple-950">📊 Rekapitulasi & Laporan Karakter Kelas ${cls}</h2>
-                <p class="text-xs font-bold text-slate-500">Dilengkapi narasi deskripsi perkembangan karakter kelas & setiap siswa serta ekspor PDF/Excel.</p>
+                <h2 class="text-2xl font-display font-bold text-purple-950">📊 Rekapitulasi & Laporan Perkembangan Kelas ${cls}</h2>
+                <p class="text-xs font-bold text-slate-500">Dilengkapi narasi deskripsi perkembangan karakter setiap siswa serta ekspor PDF & Excel.</p>
               </div>
               <div class="flex flex-wrap gap-2">
-                <button onclick="exportReportPDF()" class="btn-3d px-4 py-2.5 rounded-2xl bg-rose-600 text-white font-display font-bold text-xs">📄 Unduh PDF</button>
-                <button onclick="exportReportExcel()" class="btn-3d px-4 py-2.5 rounded-2xl bg-emerald-600 text-white font-display font-bold text-xs">📗 Unduh Excel (.xlsx)</button>
+                <button onclick="exportReportToPDF()" class="btn-3d px-4 py-2.5 rounded-2xl bg-rose-600 text-white font-display font-bold text-xs">📄 Unduh PDF</button>
+                <button onclick="exportReportToExcel()" class="btn-3d px-4 py-2.5 rounded-2xl bg-emerald-600 text-white font-display font-bold text-xs">📗 Unduh Excel (.xlsx)</button>
               </div>
             </div>
 
-            <!-- Switcher Jenis Laporan & Periode -->
+            <!-- Switcher Tab Laporan -->
             <div class="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-purple-100">
               <div class="flex gap-2">
-                <button onclick="state.reportTabMode = 'stempel'; renderAppContent();" class="px-4 py-2 rounded-2xl font-display font-bold text-xs ${mode === 'stempel' ? 'bg-purple-600 text-white' : 'bg-purple-50 text-purple-800'}">
+                <button onclick="state.reportTabMode = 'stempel'; renderAppContent();" class="px-4 py-2 rounded-2xl font-display font-bold text-xs ${!is7KaihTab ? 'bg-purple-600 text-white' : 'bg-purple-50 text-purple-800'}">
                   🌟 Rekap Stempel & Karakter
                 </button>
-                <button onclick="state.reportTabMode = '7kaih'; renderAppContent();" class="px-4 py-2 rounded-2xl font-display font-bold text-xs ${mode === '7kaih' ? 'bg-rose-600 text-white' : 'bg-rose-50 text-rose-800'}">
-                  🇮🇩 Laporan Rekap 7 KAIH
+                <button onclick="state.reportTabMode = '7kaih'; renderAppContent();" class="px-4 py-2 rounded-2xl font-display font-bold text-xs ${is7KaihTab ? 'bg-rose-600 text-white' : 'bg-rose-50 text-rose-800'}">
+                  🇮🇩 Laporan Rekap 7 KAIH (Sekolah & Rumah)
                 </button>
               </div>
-
-              ${mode === 'stempel' ? `
-                <div class="flex gap-1.5">
-                  ${['harian', 'mingguan', 'bulanan', 'semester'].map(p => `
-                    <button onclick="state.reportPeriod = '${p}'; renderAppContent();" class="px-3 py-1.5 rounded-xl font-bold text-xs capitalize ${period === p ? 'bg-indigo-600 text-white' : 'bg-slate-100 text-slate-700'}">
-                      ${p}
-                    </button>
-                  `).join('')}
-                </div>
+              ${!is7KaihTab ? `
+                <select onchange="state.reportPeriod = this.value; renderAppContent();" class="px-3.5 py-2 rounded-2xl border-2 border-purple-200 font-bold text-xs bg-white">
+                  <option value="semua" ${state.reportPeriod === 'semua' ? 'selected' : ''}>Periode: Semua / Semester</option>
+                  <option value="harian" ${state.reportPeriod === 'harian' ? 'selected' : ''}>Periode: Hari Ini</option>
+                  <option value="mingguan" ${state.reportPeriod === 'mingguan' ? 'selected' : ''}>Periode: 7 Hari Terakhir</option>
+                  <option value="bulanan" ${state.reportPeriod === 'bulanan' ? 'selected' : ''}>Periode: Bulan Ini</option>
+                </select>
               ` : ''}
             </div>
 
-            <!-- Deskripsi Umum Perkembangan Kelas -->
-            <div class="p-4 rounded-2xl bg-indigo-50 border-2 border-indigo-200">
-              <p class="text-xs font-extrabold text-indigo-900 mb-1">📝 Deskripsi Perkembangan Karakter Kelas ${cls}:</p>
-              <p class="text-xs font-semibold text-slate-800 leading-relaxed">${classSummary}</p>
+            <!-- Narasi Umum Kelas -->
+            <div class="p-4 rounded-2xl bg-indigo-50 border border-indigo-200">
+              <p class="text-xs font-extrabold text-indigo-950">📝 Deskripsi Umum Perkembangan Karakter Kelas ${cls}:</p>
+              <p class="text-xs font-semibold text-slate-700 mt-1 leading-relaxed">${classNarrative}</p>
             </div>
           </div>
 
-          ${mode === 'stempel' ? `
+          ${!is7KaihTab ? `
             <div class="bg-white rounded-3xl p-5 border-2 border-purple-200 overflow-x-auto">
               <table class="w-full text-left border-collapse text-xs">
                 <thead>
                   <tr class="bg-purple-100 text-purple-950 font-extrabold">
-                    <th class="p-3 rounded-tl-xl">No</th>
+                    <th class="p-3 rounded-tl-xl">Absen</th>
                     <th class="p-3">Nama Siswa</th>
                     <th class="p-3 text-center">🟢</th>
                     <th class="p-3 text-center">🔵</th>
                     <th class="p-3 text-center">🟡</th>
                     <th class="p-3 text-center">🔴</th>
-                    <th class="p-3 text-center">Total ⭐</th>
+                    <th class="p-3 text-center">⭐ Poin</th>
                     <th class="p-3 rounded-tr-xl">Deskripsi Perkembangan Karakter</th>
                   </tr>
                 </thead>
                 <tbody class="divide-y divide-purple-100 font-semibold">
-                  ${state.students.map(st => {
-                    const acts = periodActs.filter(a => a.studentId === st.id);
-                    const h = acts.filter(a => a.stamp === 'hijau').length;
-                    const b = acts.filter(a => a.stamp === 'biru').length;
-                    const k = acts.filter(a => a.stamp === 'kuning').length;
-                    const m = acts.filter(a => a.stamp === 'merah').length;
-                    const pts = acts.reduce((sum, a) => sum + (Number(a.points) || 0), 0);
-                    const narrative = buildStudentCharacterNarrative(st, acts);
+                  ${state.students.map(s => {
+                    const sActs = periodActs.filter(a => a.studentId === s.id);
+                    const stats = {
+                      totalStars: sActs.reduce((sum, a) => sum + (Number(a.points) || 0), 0),
+                      hijauCount: sActs.filter(a => a.stamp === 'hijau').length,
+                      biruCount: sActs.filter(a => a.stamp === 'biru').length,
+                      kuningCount: sActs.filter(a => a.stamp === 'kuning').length,
+                      merahCount: sActs.filter(a => a.stamp === 'merah').length
+                    };
+                    const desc = buildStudentCharacterDescription(s, stats, sActs);
                     return `
-                      <tr class="hover:bg-purple-50/50 align-top">
-                        <td class="p-3 font-bold text-purple-500">${st.absen}</td>
-                        <td class="p-3 font-bold text-purple-950 whitespace-nowrap">${st.name}</td>
-                        <td class="p-3 text-center font-bold text-emerald-700">${h}</td>
-                        <td class="p-3 text-center font-bold text-blue-700">${b}</td>
-                        <td class="p-3 text-center font-bold text-amber-700">${k}</td>
-                        <td class="p-3 text-center font-bold text-rose-700">${m}</td>
-                        <td class="p-3 text-center font-display font-bold text-purple-950">${pts}</td>
-                        <td class="p-3 text-slate-700 leading-relaxed min-w-[260px]">${narrative}</td>
+                      <tr class="hover:bg-purple-50/50">
+                        <td class="p-3 font-bold text-purple-500">#${String(s.absen).padStart(2, '0')}</td>
+                        <td class="p-3 font-bold text-purple-950 whitespace-nowrap">${s.name}</td>
+                        <td class="p-3 text-center font-bold text-emerald-700">${stats.hijauCount}</td>
+                        <td class="p-3 text-center font-bold text-blue-700">${stats.biruCount}</td>
+                        <td class="p-3 text-center font-bold text-amber-700">${stats.kuningCount}</td>
+                        <td class="p-3 text-center font-bold text-rose-700">${stats.merahCount}</td>
+                        <td class="p-3 text-center font-extrabold text-amber-600">${stats.totalStars}</td>
+                        <td class="p-3 text-slate-700 min-w-[260px]">${desc}</td>
                       </tr>
                     `;
                   }).join('')}
@@ -3183,33 +3306,35 @@
               </table>
             </div>
           ` : `
-            <div class="bg-white rounded-3xl p-5 border-2 border-rose-200 overflow-x-auto space-y-3">
-              <div class="flex flex-wrap items-center justify-between gap-2 text-xs font-bold text-rose-900 bg-rose-50 px-4 py-2.5 rounded-2xl">
-                <span>📋 Rekap Gabungan Pembiasaan Sekolah & Rumah (Termasuk Rincian Sholat 5 Waktu)</span>
-                <span>🏫 = Ceklis Sekolah • 🏠 = Ceklis Rumah • 🕌 = Sholat Tercatat</span>
-              </div>
+            <div class="bg-white rounded-3xl p-5 border-2 border-rose-200 overflow-x-auto">
               <table class="w-full text-left border-collapse text-xs">
                 <thead>
                   <tr class="bg-rose-100 text-rose-950 font-extrabold">
-                    <th class="p-3 rounded-tl-xl">No</th>
+                    <th class="p-3 rounded-tl-xl">Absen</th>
                     <th class="p-3">Nama Siswa</th>
-                    ${SEVEN_HABITS.map(h => `<th class="p-2 text-center" title="${h.title}">${h.icon}<br/><span class="text-[10px]">#${h.number}</span></th>`).join('')}
-                    <th class="p-3 text-center">🏫 / 🏠</th>
-                    <th class="p-3 text-center">🕌 Sholat</th>
-                    <th class="p-3 text-center">Total</th>
-                    <th class="p-3 rounded-tr-xl">Predikat & Deskripsi</th>
+                    <th class="p-3 text-center">🌅1</th>
+                    <th class="p-3 text-center">🤲2</th>
+                    <th class="p-3 text-center">🏃3</th>
+                    <th class="p-3 text-center">🥗4</th>
+                    <th class="p-3 text-center">📖5</th>
+                    <th class="p-3 text-center">🤝6</th>
+                    <th class="p-3 text-center">🌙7</th>
+                    <th class="p-3 text-center">🏫 Sekolah</th>
+                    <th class="p-3 text-center">🏠 Rumah</th>
+                    <th class="p-3 text-center">🕌 Ibadah</th>
+                    <th class="p-3 rounded-tr-xl">Deskripsi Capaian 7 KAIH</th>
                   </tr>
                 </thead>
                 <tbody class="divide-y divide-rose-100 font-semibold">
-                  ${get7KaihRecapRows().map(row => `
+                  ${kaihRows.map(r => `
                     <tr class="hover:bg-rose-50/40">
-                      <td class="p-3 font-bold text-rose-500">${row.st.absen}</td>
-                      <td class="p-3 font-bold text-purple-950 whitespace-nowrap">${row.st.name}</td>
-                      ${row.habitCounts.map(c => `<td class="p-2 text-center font-bold">${c}</td>`).join('')}
-                      <td class="p-3 text-center font-bold text-sky-800 whitespace-nowrap">🏫 ${row.schoolChecksTotal} • 🏠 ${row.homeChecksTotal}</td>
-                      <td class="p-3 text-center font-bold text-emerald-700">${row.sholatChecksTotal}x</td>
-                      <td class="p-3 text-center font-display font-bold text-purple-950">${row.totalChecks}</td>
-                      <td class="p-3 text-slate-700 min-w-[230px]">${row.desc}</td>
+                      <td class="p-3 font-bold text-rose-500">#${String(r.student.absen).padStart(2, '0')}</td>
+                      <td class="p-3 font-bold text-purple-950 whitespace-nowrap">${r.student.name}</td>
+                      ${r.habitTotals.map(v => `<td class="p-3 text-center">${v}</td>`).join('')}
+                      <td class="p-3 text-center font-bold text-sky-700">${r.schoolChecks}</td>
+                      <td class="p-3 text-center font-bold text-amber-700">${r.homeChecks}</td>
+                      <td class="p-3 text-center font-bold text-emerald-700">${r.prayerChecks}</td>
+                      <td class="p-3 text-slate-700 min-w-[240px]">${r.desc}</td>
                     </tr>
                   `).join('')}
                 </tbody>
@@ -3220,82 +3345,96 @@
       `;
     }
 
-    window.exportReportExcel = function() {
+    window.exportReportToExcel = function() {
       if (typeof XLSX === 'undefined') return;
       const cls = state.className || '5B';
       const wb = XLSX.utils.book_new();
 
-      const periodActs = getFilteredActivitiesByPeriod(state.reportPeriod || 'mingguan');
-      const stampRows = state.students.map(st => {
-        const acts = periodActs.filter(a => a.studentId === st.id);
+      const periodActs = getFilteredActivitiesByPeriod();
+      const stampRows = state.students.map(s => {
+        const sActs = periodActs.filter(a => a.studentId === s.id);
+        const stats = {
+          totalStars: sActs.reduce((sum, a) => sum + (Number(a.points) || 0), 0),
+          hijauCount: sActs.filter(a => a.stamp === 'hijau').length,
+          biruCount: sActs.filter(a => a.stamp === 'biru').length,
+          kuningCount: sActs.filter(a => a.stamp === 'kuning').length,
+          merahCount: sActs.filter(a => a.stamp === 'merah').length
+        };
         return {
-          Absen: st.absen,
-          Nama_Siswa: st.name,
-          Hijau: acts.filter(a => a.stamp === 'hijau').length,
-          Biru: acts.filter(a => a.stamp === 'biru').length,
-          Kuning: acts.filter(a => a.stamp === 'kuning').length,
-          Merah: acts.filter(a => a.stamp === 'merah').length,
-          Total_Bintang: acts.reduce((sum, a) => sum + (Number(a.points) || 0), 0),
-          Deskripsi_Perkembangan: buildStudentCharacterNarrative(st, acts)
+          Absen: s.absen,
+          Nama_Siswa: s.name,
+          Stempel_Hijau: stats.hijauCount,
+          Stempel_Biru: stats.biruCount,
+          Stempel_Kuning: stats.kuningCount,
+          Stempel_Merah: stats.merahCount,
+          Total_Bintang: stats.totalStars,
+          Deskripsi_Perkembangan: buildStudentCharacterDescription(s, stats, sActs)
         };
       });
       XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(stampRows), 'Rekap_Karakter');
 
-      const kaihRows = get7KaihRecapRows().map(r => ({
-        Absen: r.st.absen,
-        Nama_Siswa: r.st.name,
-        Bangun_Pagi: r.habitCounts[0],
-        Beribadah: r.habitCounts[1],
-        Berolahraga: r.habitCounts[2],
-        Makan_Sehat: r.habitCounts[3],
-        Gemar_Belajar: r.habitCounts[4],
-        Bermasyarakat: r.habitCounts[5],
-        Tidur_Cepat: r.habitCounts[6],
-        Ceklis_Sekolah: r.schoolChecksTotal,
-        Ceklis_Rumah: r.homeChecksTotal,
-        Sholat_Tercatat: r.sholatChecksTotal,
-        Total_Kebiasaan: r.totalChecks,
+      const kaihSheetRows = get7KaihRecapRows().map(r => ({
+        Absen: r.student.absen,
+        Nama_Siswa: r.student.name,
+        Bangun_Pagi: r.habitTotals[0],
+        Beribadah: r.habitTotals[1],
+        Berolahraga: r.habitTotals[2],
+        Makan_Sehat: r.habitTotals[3],
+        Gemar_Belajar: r.habitTotals[4],
+        Bermasyarakat: r.habitTotals[5],
+        Tidur_Cepat: r.habitTotals[6],
+        Ceklis_Sekolah: r.schoolChecks,
+        Ceklis_Rumah: r.homeChecks,
+        Ceklis_Sholat_Ibadah: r.prayerChecks,
         Deskripsi_7_KAIH: r.desc
       }));
-      XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(kaihRows), 'Rekap_7_KAIH');
+      XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(kaihSheetRows), 'Rekap_7_KAIH');
 
-      XLSX.writeFile(wb, `Laporan_CAKRA_${cls}_${getTodayStr()}.xlsx`);
-      showToast('Laporan Excel (.xlsx) berhasil diunduh!', 'success');
+      XLSX.writeFile(wb, `Laporan_CAKRA_DIGITAL_${cls}_${getTodayStr()}.xlsx`);
+      showToast('Laporan lengkap berhasil diunduh ke Excel!', 'success');
     };
 
-    window.exportReportPDF = function() {
-      if (!window.jspdf || !window.jspdf.jsPDF) return;
+    window.exportReportToPDF = function() {
+      if (!window.jspdf || !window.jspdf.jsPDF) {
+        showToast('Pustaka PDF sedang dimuat, coba sesaat lagi.', 'warning');
+        return;
+      }
       const { jsPDF } = window.jspdf;
       const doc = new jsPDF({ orientation: 'landscape' });
       const cls = state.className || '5B';
-      const period = state.reportPeriod || 'mingguan';
-      const periodActs = getFilteredActivitiesByPeriod(period);
 
       doc.setFontSize(14);
-      doc.text(`LAPORAN PERKEMBANGAN KARAKTER — CAKRA DIGITAL KELAS ${cls}`, 14, 15);
+      doc.text(`LAPORAN PERKEMBANGAN KARAKTER — CAKRA DIGITAL ${cls}`, 14, 15);
       doc.setFontSize(9);
-      const summaryLines = doc.splitTextToSize(buildClassCharacterSummary(periodActs, period), 265);
-      doc.text(summaryLines, 14, 22);
+      doc.text(`Tanggal Cetak: ${formatDisplayDate(getTodayStr())} | Periode: ${state.reportPeriod.toUpperCase()}`, 14, 21);
 
-      const bodyRows = state.students.map(st => {
-        const acts = periodActs.filter(a => a.studentId === st.id);
+      const periodActs = getFilteredActivitiesByPeriod();
+      const bodyRows = state.students.map(s => {
+        const sActs = periodActs.filter(a => a.studentId === s.id);
+        const stats = {
+          totalStars: sActs.reduce((sum, a) => sum + (Number(a.points) || 0), 0),
+          hijauCount: sActs.filter(a => a.stamp === 'hijau').length,
+          biruCount: sActs.filter(a => a.stamp === 'biru').length,
+          kuningCount: sActs.filter(a => a.stamp === 'kuning').length,
+          merahCount: sActs.filter(a => a.stamp === 'merah').length
+        };
         return [
-          st.absen,
-          st.name,
-          acts.filter(a => a.stamp === 'hijau').length,
-          acts.filter(a => a.stamp === 'biru').length,
-          acts.filter(a => a.stamp === 'kuning').length,
-          acts.filter(a => a.stamp === 'merah').length,
-          acts.reduce((sum, a) => sum + (Number(a.points) || 0), 0),
-          buildStudentCharacterNarrative(st, acts)
+          s.absen,
+          s.name,
+          stats.hijauCount,
+          stats.biruCount,
+          stats.kuningCount,
+          stats.merahCount,
+          stats.totalStars,
+          buildStudentCharacterDescription(s, stats, sActs)
         ];
       });
 
       doc.autoTable({
-        startY: 34,
-        head: [['No', 'Nama Siswa', 'Hijau', 'Biru', 'Kuning', 'Merah', 'Bintang', 'Deskripsi Perkembangan Karakter']],
+        startY: 26,
+        head: [['No', 'Nama Siswa', 'Hijau', 'Biru', 'Kuning', 'Merah', 'Poin', 'Deskripsi Perkembangan Karakter']],
         body: bodyRows,
-        styles: { fontSize: 7.5, cellPadding: 2 },
+        styles: { fontSize: 7.5 },
         columnStyles: { 7: { cellWidth: 115 } }
       });
 
@@ -3306,89 +3445,67 @@
     // ==================== 12. DASHBOARD SISWA & JURNAL REFLEKSI ====================
     function renderStudentDashboard() {
       const st = state.currentStudent;
-      const cls = state.className || '5B';
       const stats = getStudentStats(st.id);
-      const myMsgs = state.parentAppreciations.filter(p => p.studentId === st.id);
       const todayHabits = countCompletedHabits(st.id, getTodayStr());
+      const appreciations = state.parentAppreciations.filter(p => p.studentId === st.id);
 
       return `
         <div class="space-y-6">
-          <div class="galaxy-hero text-white rounded-3xl p-6 shadow-lg flex flex-col md:flex-row items-center justify-between gap-6">
+          <div class="galaxy-hero text-white rounded-3xl p-6 shadow-xl flex flex-col md:flex-row items-center justify-between gap-6">
             <div class="flex items-center gap-4">
-              <div class="w-20 h-20 rounded-3xl bg-white/15 border-2 border-yellow-300 text-4xl flex items-center justify-center animate-float">
-                ${st.avatar || '🧑‍🚀'}
-              </div>
+              <div class="w-20 h-20 rounded-3xl bg-white/15 border-2 border-yellow-300 text-5xl flex items-center justify-center shrink-0">${st.avatar || '🧑‍🚀'}</div>
               <div>
                 <span class="px-3 py-1 rounded-full bg-yellow-400 text-purple-950 text-xs font-extrabold">${stats.levelIcon} ${stats.levelName}</span>
-                <h2 class="text-2xl sm:text-3xl font-display font-bold mt-1.5">Halo, ${st.name}!</h2>
-                <p class="text-xs font-bold text-sky-200">Astronot Kelas ${cls} • Absen #${String(st.absen).padStart(2, '0')}</p>
+                <h2 class="text-2xl sm:text-3xl font-display font-bold mt-2">Halo, ${st.name}!</h2>
+                <p class="text-xs text-sky-200 font-bold">Terus kumpulkan bintang kebaikan di Kelas ${state.className || '5B'}!</p>
               </div>
             </div>
-            <div class="flex gap-3">
-              <div class="bg-white/15 rounded-2xl p-4 text-center">
-                <p class="text-xs font-bold text-yellow-200">Total Bintang</p>
-                <p class="text-3xl font-display font-bold text-yellow-300">⭐ ${stats.totalStars}</p>
-              </div>
-              <div class="bg-white/15 rounded-2xl p-4 text-center">
-                <p class="text-xs font-bold text-sky-200">7 Kebiasaan Hari Ini</p>
-                <p class="text-3xl font-display font-bold text-white">${todayHabits}/7</p>
-              </div>
+            <div class="bg-white/15 rounded-3xl px-6 py-4 text-center">
+              <p class="text-xs font-extrabold text-yellow-200">TOTAL BINTANGMU</p>
+              <p class="text-4xl font-display font-bold text-yellow-300 mt-1">⭐ ${stats.totalStars}</p>
             </div>
           </div>
 
-          <!-- Lencana Penghargaan -->
-          <div class="bg-white rounded-3xl p-5 border-2 border-purple-200 space-y-3">
-            <h3 class="font-display font-bold text-lg text-purple-950">🏅 Lencana Penghargaanku</h3>
-            <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
-              ${stats.badges.map(b => `
-                <div class="p-3.5 rounded-2xl bg-amber-50 border-2 border-amber-200 flex items-center gap-3">
-                  <span class="text-3xl">${b.icon}</span>
-                  <div>
-                    <p class="font-display font-bold text-sm text-amber-950">${b.title}</p>
-                    <p class="text-[11px] font-semibold text-slate-600">${b.desc}</p>
-                  </div>
-                </div>
-              `).join('') || '<p class="text-xs font-bold text-slate-500">Kumpulkan bintang pertamamu untuk membuka lencana!</p>'}
+          <div class="grid grid-cols-1 md:grid-cols-3 gap-4">
+            <div class="bg-white rounded-3xl p-5 border-2 border-purple-200 space-y-2">
+              <h3 class="font-display font-bold text-base text-purple-950">🏅 Lencana Penghargaanmu</h3>
+              <div class="flex flex-wrap gap-2">
+                ${stats.badges.map(b => `<span class="px-3 py-1.5 rounded-2xl bg-amber-100 text-amber-950 text-xs font-extrabold">${b.icon} ${b.title}</span>`).join('') || '<p class="text-xs text-slate-500">Raih stempel pertamamu untuk membuka lencana!</p>'}
+              </div>
+            </div>
+
+            <div class="bg-white rounded-3xl p-5 border-2 border-rose-200 space-y-2">
+              <h3 class="font-display font-bold text-base text-rose-950">🇮🇩 7 Kebiasaan Hari Ini</h3>
+              <p class="text-2xl font-display font-bold text-rose-600">${todayHabits} / 7 Kebiasaan</p>
+              <button onclick="switchTab('seven_habits')" class="btn-3d px-4 py-2 rounded-2xl bg-rose-600 text-white font-display font-bold text-xs">
+                ✅ Isi Ceklis Hari Ini
+              </button>
+            </div>
+
+            <div class="bg-white rounded-3xl p-5 border-2 border-amber-200 space-y-2">
+              <h3 class="font-display font-bold text-base text-amber-950">💛 Pesan Semangat Orang Tua</h3>
+              ${appreciations[0]
+                ? `<p class="text-xs font-bold text-amber-900 bg-amber-50 p-3 rounded-2xl">“${appreciations[0].badge} — ${appreciations[0].message}”</p>`
+                : '<p class="text-xs text-slate-500">Belum ada pesan baru dari Ayah/Bunda.</p>'}
             </div>
           </div>
 
-          <!-- Grafik Perkembangan & Misi Mingguan -->
           <div class="grid grid-cols-1 lg:grid-cols-2 gap-6">
-            <div class="bg-white rounded-3xl p-5 border-2 border-purple-200 space-y-3">
-              <h3 class="font-display font-bold text-lg text-purple-950">📈 Grafik Bintangku</h3>
-              <div class="h-56">
-                <canvas id="student-progress-chart"></canvas>
-              </div>
+            <div class="bg-white rounded-3xl p-5 border-2 border-purple-200">
+              <h3 class="font-display font-bold text-lg text-purple-950 mb-3">📈 Grafik Bintangku</h3>
+              <div class="h-56"><canvas id="student-progress-chart"></canvas></div>
             </div>
 
             <div class="bg-white rounded-3xl p-5 border-2 border-purple-200 space-y-3">
-              <h3 class="font-display font-bold text-lg text-purple-950">🚀 Misi Kebaikan Minggu Ini</h3>
-              <div class="space-y-2.5">
-                ${state.missions.slice(0, 3).map(m => `
-                  <div class="p-3 rounded-2xl bg-sky-50 border border-sky-200">
-                    <p class="font-display font-bold text-sm text-sky-950">${m.icon} ${m.title}</p>
-                    <p class="text-xs font-semibold text-slate-600 mt-0.5">${m.desc}</p>
-                  </div>
-                `).join('')}
-              </div>
+              <h3 class="font-display font-bold text-lg text-purple-950">🚀 Misi Kebaikan Mingguan</h3>
+              ${state.missions.slice(0, 3).map(m => `
+                <div class="p-3 rounded-2xl bg-purple-50 border border-purple-100">
+                  <p class="font-display font-bold text-sm text-purple-950">${m.icon} ${m.title}</p>
+                  <p class="text-xs text-slate-600 mt-0.5">${m.desc}</p>
+                </div>
+              `).join('')}
             </div>
           </div>
-
-          <!-- Pesan Apresiasi dari Orang Tua -->
-          ${myMsgs.length > 0 ? `
-            <div class="bg-amber-50 rounded-3xl p-5 border-2 border-amber-300 space-y-3">
-              <h3 class="font-display font-bold text-lg text-amber-950">💛 Pesan Semangat dari Ayah & Bunda</h3>
-              <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
-                ${myMsgs.map(msg => `
-                  <div class="p-3.5 rounded-2xl bg-white border border-amber-200">
-                    <span class="px-2.5 py-0.5 rounded-full bg-amber-100 text-amber-900 text-[11px] font-extrabold">${msg.badge}</span>
-                    <p class="text-xs font-bold text-slate-800 mt-1.5">“${msg.message}”</p>
-                    <p class="text-[10px] font-bold text-slate-400 mt-1">${formatDisplayDate(msg.date)}</p>
-                  </div>
-                `).join('')}
-              </div>
-            </div>
-          ` : ''}
         </div>
       `;
     }
@@ -3396,8 +3513,7 @@
     function initStudentProgressChart() {
       const ctx = document.getElementById('student-progress-chart');
       if (!ctx || typeof Chart === 'undefined') return;
-      const st = state.currentStudent;
-      const stats = getStudentStats(st.id);
+      const stats = getStudentStats(state.currentStudent.id);
       const chart = new Chart(ctx, {
         type: 'bar',
         data: {
@@ -3409,11 +3525,7 @@
             borderRadius: 12
           }]
         },
-        options: {
-          responsive: true,
-          maintainAspectRatio: false,
-          plugins: { legend: { display: false } }
-        }
+        options: { responsive: true, maintainAspectRatio: false }
       });
       activeCharts.push(chart);
     }
@@ -3423,17 +3535,17 @@
       const myRefs = state.reflections.filter(r => r.studentId === st.id);
       return `
         <div class="space-y-6">
-          <div class="bg-white rounded-3xl p-6 border-2 border-purple-200 space-y-4">
-            <h2 class="text-2xl font-display font-bold text-purple-950">📔 Jurnal Refleksi Pribadiku</h2>
-            <p class="text-xs font-bold text-slate-500">Ceritakan kebaikan yang kamu lakukan hari ini dengan jujur dan gembira!</p>
+          <div class="bg-white rounded-3xl p-6 border-2 border-sky-200 space-y-4">
+            <h2 class="text-2xl font-display font-bold text-sky-950">📔 Jurnal Refleksi Harianku</h2>
+            <p class="text-xs font-bold text-slate-500">Tuliskan cerita kebaikanmu hari ini dengan jujur dan ceria!</p>
 
             <div>
-              <label class="block text-xs font-extrabold text-purple-900 mb-1">Perasaanku Hari Ini:</label>
-              <div class="flex gap-2">
-                ${['🤩', '😊', '😌', '🤔', '😢'].map((emo, i) => `
+              <label class="block text-xs font-extrabold text-sky-900 mb-1">Perasaanku Hari Ini:</label>
+              <div class="flex gap-2 text-2xl">
+                ${['🤩', '😊', '😌', '🤔', '😢'].map((em, idx) => `
                   <label class="cursor-pointer">
-                    <input type="radio" name="ref-mood" value="${emo}" ${i === 0 ? 'checked' : ''} class="peer hidden" />
-                    <span class="inline-flex w-11 h-11 rounded-2xl border-2 border-slate-200 peer-checked:border-purple-600 peer-checked:bg-purple-100 items-center justify-center text-2xl">${emo}</span>
+                    <input type="radio" name="ref-mood" value="${em}" ${idx === 0 ? 'checked' : ''} class="peer hidden" />
+                    <span class="inline-block p-2 rounded-2xl border-2 border-slate-200 peer-checked:border-sky-500 peer-checked:bg-sky-50">${em}</span>
                   </label>
                 `).join('')}
               </div>
@@ -3441,214 +3553,173 @@
 
             <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
               <div>
-                <label class="block text-xs font-extrabold text-purple-900 mb-1">1. Kebaikan apa yang aku lakukan hari ini?</label>
-                <textarea id="ref-q1" rows="2" class="w-full px-3.5 py-2.5 rounded-2xl border-2 border-purple-200 text-xs font-semibold"></textarea>
+                <label class="block text-xs font-extrabold text-sky-900 mb-1">1. Kebaikan apa yang aku lakukan hari ini? 🌟</label>
+                <textarea id="ref-q1" rows="2" class="w-full p-3 rounded-2xl border-2 border-sky-200 text-xs font-semibold"></textarea>
               </div>
               <div>
-                <label class="block text-xs font-extrabold text-purple-900 mb-1">2. Siapa yang sudah aku bantu?</label>
-                <textarea id="ref-q2" rows="2" class="w-full px-3.5 py-2.5 rounded-2xl border-2 border-purple-200 text-xs font-semibold"></textarea>
+                <label class="block text-xs font-extrabold text-sky-900 mb-1">2. Siapa yang sudah aku bantu? 🤝</label>
+                <textarea id="ref-q2" rows="2" class="w-full p-3 rounded-2xl border-2 border-sky-200 text-xs font-semibold"></textarea>
               </div>
               <div>
-                <label class="block text-xs font-extrabold text-purple-900 mb-1">3. Apa yang membuatku bangga hari ini?</label>
-                <textarea id="ref-q3" rows="2" class="w-full px-3.5 py-2.5 rounded-2xl border-2 border-purple-200 text-xs font-semibold"></textarea>
+                <label class="block text-xs font-extrabold text-sky-900 mb-1">3. Apa yang membuatku bangga hari ini? 💛</label>
+                <textarea id="ref-q3" rows="2" class="w-full p-3 rounded-2xl border-2 border-sky-200 text-xs font-semibold"></textarea>
               </div>
               <div>
-                <label class="block text-xs font-extrabold text-purple-900 mb-1">4. Apa yang perlu aku perbaiki besok?</label>
-                <textarea id="ref-q4" rows="2" class="w-full px-3.5 py-2.5 rounded-2xl border-2 border-purple-200 text-xs font-semibold"></textarea>
+                <label class="block text-xs font-extrabold text-sky-900 mb-1">4. Apa yang perlu aku perbaiki besok? 🚀</label>
+                <textarea id="ref-q4" rows="2" class="w-full p-3 rounded-2xl border-2 border-sky-200 text-xs font-semibold"></textarea>
               </div>
             </div>
 
             <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-2">
               <label class="inline-flex items-center gap-2 text-xs font-bold text-slate-700 cursor-pointer">
-                <input id="ref-share-parent" type="checkbox" checked class="w-4 h-4 rounded text-purple-600" />
+                <input id="ref-share-parent" type="checkbox" checked class="w-4 h-4 rounded text-sky-600" />
                 <span>Izinkan Ayah & Bunda membaca refleksiku ini</span>
               </label>
-              <button onclick="submitStudentReflection()" class="btn-3d px-6 py-3 rounded-2xl bg-purple-600 text-white font-display font-bold text-sm">
-                🌟 Simpan Jurnal Refleksiku
+              <button onclick="submitStudentReflection()" class="btn-3d px-6 py-3 rounded-2xl bg-sky-500 text-white font-display font-bold text-sm">
+                ✨ Simpan Jurnal Refleksiku
               </button>
             </div>
           </div>
 
-          <div class="bg-white rounded-3xl p-5 border-2 border-purple-200 space-y-3">
-            <h3 class="font-display font-bold text-lg text-purple-950">📚 Catatan Refleksiku Sebelumnya</h3>
+          <div class="space-y-3">
             ${myRefs.map(r => `
-              <div class="p-4 rounded-2xl bg-purple-50/70 border border-purple-200 text-xs space-y-1">
-                <div class="flex justify-between font-bold text-purple-900">
-                  <span>${r.mood} Tanggal ${formatDisplayDate(r.date)}</span>
-                  <span>${r.shareWithParent ? '👨‍👩‍👧 Dibagikan ke Orang Tua' : '🔒 Privat'}</span>
-                </div>
+              <div class="bg-white rounded-3xl p-5 border-2 border-purple-100 text-xs space-y-1">
+                <p class="font-bold text-purple-900">${r.mood} Tanggal ${formatDisplayDate(r.date)}</p>
                 <p><strong>Kebaikan:</strong> ${r.q1}</p>
                 <p><strong>Membantu:</strong> ${r.q2}</p>
                 <p><strong>Bangga:</strong> ${r.q3}</p>
                 <p><strong>Perbaikan besok:</strong> ${r.q4}</p>
               </div>
-            `).join('') || '<p class="text-xs font-bold text-slate-500">Belum ada jurnal refleksi yang ditulis.</p>'}
+            `).join('')}
           </div>
         </div>
       `;
     }
 
     window.submitStudentReflection = function() {
-      const st = state.currentStudent;
-      const mood = document.querySelector('input[name="ref-mood"]:checked')?.value || '😊';
       const q1 = document.getElementById('ref-q1')?.value.trim();
       const q2 = document.getElementById('ref-q2')?.value.trim();
       const q3 = document.getElementById('ref-q3')?.value.trim();
       const q4 = document.getElementById('ref-q4')?.value.trim();
+      const mood = document.querySelector('input[name="ref-mood"]:checked')?.value || '😊';
       const shareWithParent = document.getElementById('ref-share-parent')?.checked ?? true;
 
       if (!q1) {
-        showToast('Tuliskan minimal kebaikan yang kamu lakukan hari ini!', 'warning');
+        showToast('Tuliskan minimal kebaikan yang kamu lakukan hari ini ya!', 'warning');
         return;
       }
 
       state.reflections.unshift({
         id: 'ref-' + Date.now(),
-        studentId: st.id,
+        studentId: state.currentStudent.id,
         date: getTodayStr(),
         mood,
         q1,
-        q2: q2 || '-',
-        q3: q3 || '-',
-        q4: q4 || '-',
+        q2,
+        q3,
+        q4,
         shareWithParent
       });
       saveToPermanentStorage();
       triggerStarCelebration();
       renderAppContent();
-      showToast('Hebat! Jurnal refleksimu berhasil disimpan!', 'success');
+      showToast('Hebat! Jurnal refleksimu tersimpan!', 'success');
     };
 
     function renderStudentOwnHistory() {
-      const st = state.currentStudent;
-      const myActs = state.activities.filter(a => a.studentId === st.id);
+      const myActs = state.activities.filter(a => a.studentId === state.currentStudent.id);
       return `
         <div class="bg-white rounded-3xl p-6 border-2 border-purple-200 space-y-4">
-          <h2 class="text-2xl font-display font-bold text-purple-950">⭐ Riwayat Stempel & Bintangku (${myActs.length})</h2>
-          <div class="space-y-2.5">
-            ${myActs.map(a => renderActivityCard(a, false)).join('') || '<p class="text-xs font-bold text-slate-500">Belum ada catatan stempel.</p>'}
+          <h2 class="text-2xl font-display font-bold text-purple-950">⭐ Riwayat Bintang & Stempelku (${myActs.length})</h2>
+          <div class="space-y-3">
+            ${myActs.map(a => renderActivityCard(a, false)).join('') || '<p class="text-xs text-slate-500">Belum ada catatan stempel.</p>'}
           </div>
         </div>
       `;
     }
 
-    // ==================== 13. DASHBOARD ORANG TUA / WALI SISWA ====================
+    // ==================== 13. DASHBOARD ORANG TUA ("GALAKSI PERKEMBANGAN ANAKKU") ====================
     function renderParentDashboard() {
       const st = state.currentStudent;
-      const cls = state.className || '5B';
       const stats = getStudentStats(st.id);
       const visibleActs = state.activities.filter(a => a.studentId === st.id && a.shareWithParent !== false);
 
       return `
         <div class="space-y-6">
-          <div class="bg-gradient-to-r from-amber-500 via-orange-500 to-pink-500 text-white rounded-3xl p-6 shadow-lg flex flex-col lg:flex-row items-center justify-between gap-6">
+          <div class="bg-gradient-to-r from-amber-500 via-orange-500 to-pink-500 text-white rounded-3xl p-6 shadow-lg flex flex-col lg:flex-row lg:items-center justify-between gap-4">
             <div class="flex items-center gap-4">
-              <div class="w-20 h-20 rounded-3xl bg-white/20 border-2 border-white text-4xl flex items-center justify-center shrink-0">
-                ${st.avatar || '🧑‍🚀'}
-              </div>
+              <div class="w-16 h-16 rounded-3xl bg-white/20 text-4xl flex items-center justify-center shrink-0">${st.avatar || '🧑‍🚀'}</div>
               <div>
                 <span class="px-3 py-1 rounded-full bg-white/20 text-xs font-extrabold">💛 GALAKSI PERKEMBANGAN ANAKKU</span>
                 <h2 class="text-2xl sm:text-3xl font-display font-bold mt-1">${st.name}</h2>
-                <p class="text-xs font-bold text-amber-100">Kelas ${cls} • Orang Tua: Ibu ${st.motherName || '-'}${st.fatherName ? ` & Ayah ${st.fatherName}` : ''}</p>
-                <p class="text-xs italic text-white/95 mt-1.5">“Setiap Anak Memiliki Cahaya Bintangnya Sendiri. Mari Kita Dampingi Mereka Bersinar!”</p>
+                <p class="text-xs text-amber-100 font-bold">“Setiap Anak Memiliki Cahaya Bintangnya Sendiri. Mari Kita Dampingi Mereka Bersinar!”</p>
               </div>
             </div>
-            <div class="bg-white/20 backdrop-blur-xs rounded-2xl p-4 text-center shrink-0">
-              <p class="text-xs font-extrabold">Total Bintang Ananda</p>
-              <p class="text-3xl font-display font-bold mt-0.5">⭐ ${stats.totalStars}</p>
-              <p class="text-[11px] font-bold mt-0.5">${stats.levelIcon} ${stats.levelName}</p>
+            <div class="bg-white/20 rounded-2xl px-5 py-3 text-center">
+              <p class="text-xs font-extrabold">TOTAL BINTANG ANANDA</p>
+              <p class="text-3xl font-display font-bold">⭐ ${stats.totalStars}</p>
             </div>
           </div>
 
           <!-- Fitur Apresiasi Orang Tua -->
           <div class="bg-white rounded-3xl p-6 border-2 border-amber-200 space-y-4">
-            <h3 class="font-display font-bold text-lg text-amber-950">👏 Kirim Apresiasi & Dukungan untuk ${st.name}</h3>
-            <div class="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
-              ${['Aku Bangga Padamu! 🌟', 'Terus Berbuat Baik! 🚀', 'Kamu Hebat! 🏆', 'Semangat Memperbaiki Diri! 💪'].map(badge => `
-                <button onclick="sendQuickParentAppreciation('${badge}')" class="btn-3d p-3 rounded-2xl bg-amber-50 hover:bg-amber-100 border-2 border-amber-200 font-display font-bold text-xs text-amber-950">
+            <h3 class="font-display font-bold text-lg text-amber-950">💖 Kirim Apresiasi & Semangat untuk ${st.name}</h3>
+            <div class="flex flex-wrap gap-2">
+              ${['Aku Bangga Padamu! 🌟', 'Terus Berbuat Baik! 💖', 'Kamu Hebat! 🚀', 'Semangat Memperbaiki Diri! 💪'].map(badge => `
+                <button onclick="sendParentAppreciation('${badge}')" class="btn-3d px-4 py-2 rounded-2xl bg-amber-100 hover:bg-amber-200 text-amber-950 font-display font-bold text-xs">
                   ${badge}
                 </button>
               `).join('')}
             </div>
             <div class="flex flex-col sm:flex-row gap-2">
-              <input id="parent-custom-msg" type="text" placeholder="Tulis pesan motivasi khusus untuk ananda..." class="flex-1 px-4 py-2.5 rounded-2xl border-2 border-amber-200 text-xs font-semibold" />
-              <button onclick="sendCustomParentAppreciation()" class="btn-3d px-5 py-2.5 rounded-2xl bg-amber-500 text-white font-display font-bold text-xs">
-                💌 Kirim Pesan
+              <input id="parent-custom-cheer" type="text" placeholder="Tulis pesan motivasi hangat untuk ananda..." class="flex-1 px-4 py-2.5 rounded-2xl border-2 border-amber-200 text-xs font-semibold" />
+              <button onclick="sendParentAppreciation('Pesan Hangat Ayah/Bunda 💌')" class="btn-3d px-5 py-2.5 rounded-2xl bg-amber-500 text-white font-display font-bold text-xs">
+                Kirim Pesan
               </button>
             </div>
           </div>
 
-          <!-- Riwayat Aksi Kebaikan & Stempel -->
+          <!-- Riwayat Aksi Kebaikan di Sekolah -->
           <div class="bg-white rounded-3xl p-5 border-2 border-purple-200 space-y-3">
-            <h3 class="font-display font-bold text-lg text-purple-950">🌟 Riwayat Perilaku & Stempel Ananda di Sekolah</h3>
-            <div class="space-y-2.5">
-              ${visibleActs.slice(0, 8).map(a => renderActivityCard(a, false)).join('') || '<p class="text-xs font-bold text-slate-500">Belum ada catatan aktivitas yang dibagikan.</p>'}
-            </div>
+            <h3 class="font-display font-bold text-lg text-purple-950">🌟 Riwayat Stempel & Aksi Kebaikan di Sekolah</h3>
+            ${visibleActs.slice(0, 8).map(a => renderActivityCard(a, false)).join('') || '<p class="text-xs text-slate-500">Belum ada catatan aktivitas yang dibagikan.</p>'}
           </div>
         </div>
       `;
     }
 
-    window.sendQuickParentAppreciation = function(badge) {
-      const st = state.currentStudent;
+    window.sendParentAppreciation = function(badge) {
+      const customMsg = document.getElementById('parent-custom-cheer')?.value.trim();
       state.parentAppreciations.unshift({
         id: 'app-' + Date.now(),
-        studentId: st.id,
+        studentId: state.currentStudent.id,
         date: getTodayStr(),
         badge,
-        message: `${badge} Ayah dan Bunda selalu mendukung langkah kebaikanmu.`
+        message: customMsg || 'Ayah dan Bunda selalu mendoakan serta mendukung langkah baikmu!'
       });
       saveToPermanentStorage();
       triggerStarCelebration();
-      showToast(`Apresiasi "${badge}" terkirim ke akun ${st.name}!`, 'success');
-    };
-
-    window.sendCustomParentAppreciation = function() {
-      const st = state.currentStudent;
-      const msg = document.getElementById('parent-custom-msg')?.value.trim();
-      if (!msg) {
-        showToast('Tuliskan pesan motivasi terlebih dahulu!', 'warning');
-        return;
-      }
-      state.parentAppreciations.unshift({
-        id: 'app-' + Date.now(),
-        studentId: st.id,
-        date: getTodayStr(),
-        badge: '💛 Pesan Cinta Keluarga',
-        message: msg
-      });
-      document.getElementById('parent-custom-msg').value = '';
-      saveToPermanentStorage();
-      triggerStarCelebration();
-      showToast(`Pesan cinta keluarga terkirim ke ${st.name}!`, 'success');
+      renderAppContent();
+      showToast('Apresiasi hangat berhasil dikirim ke akun Ananda!', 'success');
     };
 
     function renderParentHomeMissionsPage() {
       const st = state.currentStudent;
-      const today = getTodayStr();
       return `
         <div class="space-y-6">
           <div class="bg-white rounded-3xl p-6 border-2 border-amber-200">
-            <h2 class="text-2xl font-display font-bold text-amber-950">🤝 Misi Kebaikan di Rumah — Kolaborasi Keluarga</h2>
-            <p class="text-xs font-bold text-slate-500 mt-1">Konfirmasi pembiasaan baik ananda di rumah sebagai catatan kolaborasi bersama guru wali kelas.</p>
+            <h2 class="text-2xl font-display font-bold text-amber-950">🤝 Misi Kebaikan di Rumah</h2>
+            <p class="text-xs font-bold text-slate-500">Konfirmasi pelaksanaan pembiasaan baik ananda ${st.name} bersama keluarga di rumah.</p>
           </div>
-
           <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
             ${state.homeMissions.map(hm => {
-              const confirmed = state.homeMissionConfirmations.find(c => c.studentId === st.id && c.missionId === hm.id && c.date === today);
+              const done = state.homeMissionConfirmations.some(c => c.studentId === st.id && c.missionId === hm.id && c.date === getTodayStr());
               return `
-                <div class="bg-white rounded-3xl p-5 border-2 ${confirmed ? 'border-emerald-400 bg-emerald-50/30' : 'border-amber-200'} space-y-3">
-                  <div class="flex items-start justify-between gap-2">
-                    <div>
-                      <span class="text-2xl">${hm.icon}</span>
-                      <h3 class="font-display font-bold text-lg text-purple-950 mt-1">${hm.title}</h3>
-                      <p class="text-xs font-semibold text-slate-600 mt-0.5">${hm.description}</p>
-                    </div>
-                  </div>
-                  <button onclick="confirmHomeMission('${hm.id}')" class="btn-3d w-full py-2.5 rounded-2xl font-display font-bold text-xs ${
-                    confirmed ? 'bg-emerald-600 text-white' : 'bg-amber-500 text-white'
-                  }">
-                    ${confirmed ? '✅ Sudah Dikonfirmasi Hari Ini' : '☑️ Konfirmasi Terlaksana di Rumah'}
+                <div class="bg-white rounded-3xl p-5 border-2 ${done ? 'border-emerald-400 bg-emerald-50/40' : 'border-amber-200'} space-y-3">
+                  <h3 class="font-display font-bold text-base text-purple-950">${hm.icon} ${hm.title}</h3>
+                  <p class="text-xs font-semibold text-slate-600">${hm.description}</p>
+                  <button onclick="confirmHomeMission('${hm.id}')" class="btn-3d px-4 py-2 rounded-2xl ${done ? 'bg-emerald-600 text-white' : 'bg-amber-500 text-white'} font-display font-bold text-xs">
+                    ${done ? '✅ Sudah Dikonfirmasi Hari Ini' : '👍 Konfirmasi Ananda Melaksanakan'}
                   </button>
                 </div>
               `;
@@ -3659,85 +3730,59 @@
     }
 
     window.confirmHomeMission = function(missionId) {
-      const st = state.currentStudent;
+      const stId = state.currentStudent.id;
       const today = getTodayStr();
-      const exists = state.homeMissionConfirmations.find(c => c.studentId === st.id && c.missionId === missionId && c.date === today);
-      if (exists) {
-        showToast('Misi ini sudah dikonfirmasi hari ini.', 'info');
-        return;
+      const exists = state.homeMissionConfirmations.some(c => c.studentId === stId && c.missionId === missionId && c.date === today);
+      if (!exists) {
+        state.homeMissionConfirmations.push({ studentId: stId, missionId, date: today });
+        saveToPermanentStorage();
+        renderAppContent();
+        showToast('Terima kasih Ayah/Bunda! Konfirmasi tersimpan.', 'success');
       }
-      state.homeMissionConfirmations.unshift({
-        id: 'hmc-' + Date.now(),
-        studentId: st.id,
-        missionId,
-        date: today
-      });
-      saveToPermanentStorage();
-      renderAppContent();
-      showToast('Terima kasih Ayah/Bunda! Konfirmasi misi rumah tersimpan.', 'success');
     };
 
     function renderParentRecapPage() {
       const st = state.currentStudent;
-      const acts = state.activities.filter(a => a.studentId === st.id);
-      const narrative = buildStudentCharacterNarrative(st, acts);
-      const studentLogs = state.habitLogs[st.id] || {};
-      const logDates = Object.keys(studentLogs).sort().reverse();
+      const stats = getStudentStats(st.id);
+      const logsByDate = state.habitLogs[st.id] || {};
+      const dates = Object.keys(logsByDate).sort().reverse();
 
       return `
         <div class="space-y-6">
           <div class="bg-white rounded-3xl p-6 border-2 border-purple-200 space-y-3">
             <h2 class="text-2xl font-display font-bold text-purple-950">📊 Rekap Perkembangan & Riwayat 7 KAIH — ${st.name}</h2>
-            <div class="p-4 rounded-2xl bg-indigo-50 border border-indigo-200 text-xs font-semibold text-slate-800 leading-relaxed">
-              <strong>📝 Ringkasan Perkembangan Karakter:</strong><br/>${narrative}
+            <p class="text-xs font-semibold text-slate-600">Ringkasan perolehan stempel serta riwayat pelaksanaan 7 Kebiasaan Anak Indonesia Hebat di Sekolah maupun di Rumah.</p>
+            <div class="flex flex-wrap gap-3 pt-2 text-xs font-extrabold">
+              <span class="px-3 py-1.5 rounded-2xl bg-emerald-100 text-emerald-900">🟢 Hijau: ${stats.hijauCount}</span>
+              <span class="px-3 py-1.5 rounded-2xl bg-blue-100 text-blue-900">🔵 Biru: ${stats.biruCount}</span>
+              <span class="px-3 py-1.5 rounded-2xl bg-amber-100 text-amber-900">🟡 Kuning: ${stats.kuningCount}</span>
+              <span class="px-3 py-1.5 rounded-2xl bg-rose-100 text-rose-900">🔴 Merah: ${stats.merahCount}</span>
             </div>
           </div>
 
           <div class="bg-white rounded-3xl p-5 border-2 border-rose-200 space-y-3">
-            <h3 class="font-display font-bold text-lg text-rose-950">🇮🇩 Riwayat Pelaksanaan 7 Kebiasaan Anak Hebat (Sekolah & Rumah)</h3>
-            <div class="space-y-2.5">
-              ${logDates.map(d => {
-                const entry = studentLogs[d] || {};
-                const doneHabits = SEVEN_HABITS.filter(h => isHabitCompletedOnDate(entry, h));
-                const schoolDoneList = [];
-                const homeDoneList = [];
-                SEVEN_HABITS.forEach(h => {
-                  h.schoolImpl.forEach((txt, idx) => {
-                    if (entry[`${h.id}_school_${idx}`]) schoolDoneList.push(`${h.icon} ${txt}`);
+            <h3 class="font-display font-bold text-lg text-rose-950">🇮🇩 Riwayat 7 Kebiasaan Anak Indonesia Hebat (Sekolah & Rumah)</h3>
+            ${dates.length === 0
+              ? '<p class="text-xs text-slate-500">Belum ada catatan ceklis 7 Kebiasaan Anak Indonesia Hebat.</p>'
+              : dates.map(dt => {
+                  const entry = logsByDate[dt] || {};
+                  let sCnt = 0;
+                  let hCnt = 0;
+                  SEVEN_HABITS.forEach(h => {
+                    const sub = countSubChecksOnDate(entry, h);
+                    sCnt += sub.school;
+                    hCnt += sub.home;
                   });
-                  h.homeImpl.forEach((txt, idx) => {
-                    if (entry[`${h.id}_home_${idx}`]) homeDoneList.push(`${h.icon} ${txt}`);
-                  });
-                });
-                return `
-                  <div class="p-3.5 rounded-2xl bg-rose-50/50 border border-rose-200 space-y-2">
-                    <div class="flex items-center justify-between">
-                      <span class="font-display font-bold text-xs text-rose-950">📅 Tanggal ${formatDisplayDate(d)}</span>
-                      <span class="px-2.5 py-0.5 rounded-full bg-emerald-100 text-emerald-800 text-[11px] font-extrabold">${doneHabits.length} / 7 Kebiasaan</span>
-                    </div>
-                    <div class="flex flex-wrap gap-1.5">
-                      ${doneHabits.map(h => `<span class="px-2.5 py-1 rounded-xl bg-white border border-rose-200 text-[11px] font-bold">${h.icon} ${h.title}</span>`).join('') || '<span class="text-xs text-slate-400">Belum ada ceklis</span>'}
-                    </div>
-                    ${schoolDoneList.length > 0 ? `
-                      <div class="p-2.5 rounded-xl bg-sky-50 border border-sky-200 text-[11px]">
-                        <p class="font-extrabold text-sky-900 mb-1">🏫 Terlaksana di Sekolah (${schoolDoneList.length}):</p>
-                        <ul class="list-disc list-inside text-slate-700 font-semibold space-y-0.5">
-                          ${schoolDoneList.map(t => `<li>${t}</li>`).join('')}
-                        </ul>
+                  return `
+                    <div class="p-3.5 rounded-2xl bg-rose-50/50 border border-rose-200 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs">
+                      <span class="font-display font-bold text-purple-950">📅 Tanggal ${formatDisplayDate(dt)}</span>
+                      <div class="flex flex-wrap gap-2 font-extrabold">
+                        <span class="px-2.5 py-1 rounded-xl bg-sky-100 text-sky-900">🏫 Kegiatan Sekolah: ${sCnt} butir</span>
+                        <span class="px-2.5 py-1 rounded-xl bg-amber-100 text-amber-900">🏠 Kegiatan Rumah: ${hCnt} butir</span>
                       </div>
-                    ` : ''}
-                    ${homeDoneList.length > 0 ? `
-                      <div class="p-2.5 rounded-xl bg-amber-50 border border-amber-200 text-[11px]">
-                        <p class="font-extrabold text-amber-900 mb-1">🏠 Terlaksana di Rumah (${homeDoneList.length}):</p>
-                        <ul class="list-disc list-inside text-slate-700 font-semibold space-y-0.5">
-                          ${homeDoneList.map(t => `<li>${t}</li>`).join('')}
-                        </ul>
-                      </div>
-                    ` : ''}
-                  </div>
-                `;
-              }).join('') || '<p class="text-xs font-bold text-slate-500">Belum ada riwayat ceklis 7 Kebiasaan Anak Indonesia Hebat.</p>'}
-            </div>
+                    </div>
+                  `;
+                }).join('')}
           </div>
         </div>
       `;
@@ -3749,28 +3794,26 @@
       const sharedRefs = state.reflections.filter(r => r.studentId === st.id && r.shareWithParent);
 
       return `
-        <div class="space-y-6">
-          <div class="bg-white rounded-3xl p-5 border-2 border-amber-200 space-y-3">
-            <h3 class="font-display font-bold text-lg text-amber-950">💌 Catatan & Informasi dari Guru Wali Kelas</h3>
+        <div class="grid grid-cols-1 lg:grid-cols-2 gap-6">
+          <div class="bg-white rounded-3xl p-6 border-2 border-amber-200 space-y-3">
+            <h3 class="font-display font-bold text-lg text-amber-950">👩‍🏫 Pesan & Catatan dari Guru</h3>
             ${msgs.map(m => `
               <div class="p-4 rounded-2xl bg-amber-50 border border-amber-200 text-xs space-y-1">
                 <p class="font-bold text-amber-800">📅 ${formatDisplayDate(m.date)}</p>
-                <p class="font-semibold text-slate-800">${m.text}</p>
+                <p class="text-slate-800 font-semibold">${m.text}</p>
               </div>
-            `).join('') || '<p class="text-xs font-bold text-slate-500">Belum ada pesan khusus dari guru.</p>'}
+            `).join('') || '<p class="text-xs text-slate-500">Belum ada pesan khusus dari guru wali kelas.</p>'}
           </div>
 
-          <div class="bg-white rounded-3xl p-5 border-2 border-purple-200 space-y-3">
-            <h3 class="font-display font-bold text-lg text-purple-950">📔 Jurnal Refleksi Ananda (Yang Diizinkan Dibagikan)</h3>
+          <div class="bg-white rounded-3xl p-6 border-2 border-sky-200 space-y-3">
+            <h3 class="font-display font-bold text-lg text-sky-950">📔 Refleksi Anak yang Dibagikan</h3>
             ${sharedRefs.map(r => `
-              <div class="p-4 rounded-2xl bg-purple-50/70 border border-purple-200 text-xs space-y-1">
-                <p class="font-bold text-purple-900">${r.mood} Tanggal ${formatDisplayDate(r.date)}</p>
+              <div class="p-4 rounded-2xl bg-sky-50 border border-sky-200 text-xs space-y-1">
+                <p class="font-bold text-sky-900">${r.mood} ${formatDisplayDate(r.date)}</p>
                 <p><strong>Kebaikan hari ini:</strong> ${r.q1}</p>
-                <p><strong>Yang dibantu:</strong> ${r.q2}</p>
                 <p><strong>Hal membanggakan:</strong> ${r.q3}</p>
-                <p><strong>Perbaikan besok:</strong> ${r.q4}</p>
               </div>
-            `).join('') || '<p class="text-xs font-bold text-slate-500">Ananda belum membagikan jurnal refleksi.</p>'}
+            `).join('') || '<p class="text-xs text-slate-500">Belum ada refleksi yang dibagikan oleh ananda.</p>'}
           </div>
         </div>
       `;
@@ -3779,123 +3822,75 @@
     // ==================== 14. DASHBOARD KEPALA SEKOLAH ====================
     function renderKepsekDashboard() {
       const cls = state.className || '5B';
-      const posTotal = state.activities.filter(a => a.points > 0).length;
-      const coachingTotal = state.activities.filter(a => a.points < 0).length;
-      const totalStars = state.activities.reduce((sum, a) => sum + (Number(a.points) || 0), 0);
+      const totalStars = state.activities.reduce((s, a) => s + (Number(a.points) || 0), 0);
+      const posCount = state.activities.filter(a => a.points > 0).length;
+      const coachingCount = state.activities.filter(a => a.points < 0 || a.stamp === 'pantau').length;
 
       return `
         <div class="space-y-6">
-          <div class="bg-gradient-to-r from-pink-700 via-purple-800 to-indigo-900 text-white rounded-3xl p-6 shadow-lg flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-            <div>
-              <span class="px-3 py-1 rounded-full bg-white/15 text-yellow-300 text-xs font-extrabold">🏫 PUSAT PEMANTAUAN KARAKTER ${cls}</span>
-              <h2 class="text-2xl sm:text-3xl font-display font-bold mt-1">Dashboard Kepala Sekolah</h2>
-              <p class="text-xs sm:text-sm text-pink-100 font-semibold mt-1">Pemantauan perkembangan karakter kelas secara menyeluruh, objektif, dan menjaga privasi siswa.</p>
-            </div>
-            <button onclick="switchTab('reports')" class="btn-3d px-5 py-3 rounded-2xl bg-yellow-400 text-purple-950 font-display font-bold text-xs">
-              📊 Buka Laporan & Unduh PDF/Excel
-            </button>
+          <div class="bg-gradient-to-r from-pink-700 via-purple-800 to-indigo-900 text-white rounded-3xl p-6 shadow-lg">
+            <span class="px-3 py-1 rounded-full bg-white/15 text-yellow-300 text-xs font-extrabold">🏫 LAPORAN PIMPINAN SEKOLAH</span>
+            <h2 class="text-2xl sm:text-3xl font-display font-bold mt-2">PUSAT PEMANTAUAN KARAKTER ${cls}</h2>
+            <p class="text-xs sm:text-sm text-pink-100 mt-1">Pemantauan objektif perkembangan karakter positif tanpa pemeringkatan kesalahan siswa.</p>
           </div>
 
           <div class="grid grid-cols-1 sm:grid-cols-3 gap-4">
+            <div class="bg-white rounded-3xl p-5 border-2 border-purple-200">
+              <p class="text-xs font-extrabold text-purple-600">⭐ Total Bintang Karakter ${cls}</p>
+              <p class="text-3xl font-display font-bold text-purple-950 mt-1">${totalStars}</p>
+            </div>
             <div class="bg-white rounded-3xl p-5 border-2 border-emerald-200">
-              <p class="text-xs font-extrabold text-emerald-600">🌟 Perilaku Positif Tercatat</p>
-              <p class="text-3xl font-display font-bold text-emerald-950 mt-1">${posTotal} <span class="text-xs text-slate-400">Aksi</span></p>
+              <p class="text-xs font-extrabold text-emerald-600">🌟 Aksi Perilaku Positif</p>
+              <p class="text-3xl font-display font-bold text-emerald-700 mt-1">${posCount}</p>
             </div>
             <div class="bg-white rounded-3xl p-5 border-2 border-amber-200">
-              <p class="text-xs font-extrabold text-amber-600">🧭 Dalam Pembinaan Karakter</p>
-              <p class="text-3xl font-display font-bold text-amber-950 mt-1">${coachingTotal} <span class="text-xs text-slate-400">Catatan</span></p>
-            </div>
-            <div class="bg-white rounded-3xl p-5 border-2 border-purple-200">
-              <p class="text-xs font-extrabold text-purple-600">⭐ Akumulasi Bintang Kelas ${cls}</p>
-              <p class="text-3xl font-display font-bold text-purple-950 mt-1">${totalStars} <span class="text-xs text-slate-400">Bintang</span></p>
+              <p class="text-xs font-extrabold text-amber-600">🧭 Pendampingan & Pembinaan</p>
+              <p class="text-3xl font-display font-bold text-amber-700 mt-1">${coachingCount}</p>
             </div>
           </div>
 
-          <div class="bg-white rounded-3xl p-5 border-2 border-purple-200 space-y-3">
-            <h3 class="font-display font-bold text-lg text-purple-950">📊 Grafik Distribusi Stempel Karakter Kelas ${cls}</h3>
-            <div class="h-64">
-              <canvas id="kepsek-overview-chart"></canvas>
-            </div>
+          <div class="bg-white rounded-3xl p-6 border-2 border-purple-200">
+            <h3 class="font-display font-bold text-lg text-purple-950 mb-3">📊 Distribusi Stempel Karakter Kelas ${cls}</h3>
+            <div class="h-64"><canvas id="kepsek-summary-chart"></canvas></div>
           </div>
         </div>
       `;
     }
 
     function initKepsekCharts() {
-      const ctx = document.getElementById('kepsek-overview-chart');
+      const ctx = document.getElementById('kepsek-summary-chart');
       if (!ctx || typeof Chart === 'undefined') return;
       const h = state.activities.filter(a => a.stamp === 'hijau').length;
       const b = state.activities.filter(a => a.stamp === 'biru').length;
       const k = state.activities.filter(a => a.stamp === 'kuning').length;
       const m = state.activities.filter(a => a.stamp === 'merah').length;
+      const p = state.activities.filter(a => a.stamp === 'pantau').length;
 
       const chart = new Chart(ctx, {
-        type: 'doughnut',
+        type: 'bar',
         data: {
-          labels: ['Hijau (+4 Bintang)', 'Biru (+3 Bintang)', 'Kuning (-1 Bintang)', 'Merah (-2 Bintang)'],
+          labels: ['Hijau (+4)', 'Biru (+3)', 'Kuning (-1)', 'Merah (-2)', 'Pemantauan (0)'],
           datasets: [{
-            data: [h, b, k, m],
-            backgroundColor: ['#10B981', '#3B82F6', '#F59E0B', '#F43F5E']
+            label: 'Total Catatan',
+            data: [h, b, k, m, p],
+            backgroundColor: ['#10B981', '#3B82F6', '#F59E0B', '#F43F5E', '#6366F1'],
+            borderRadius: 12
           }]
         },
-        options: {
-          responsive: true,
-          maintainAspectRatio: false
-        }
+        options: { responsive: true, maintainAspectRatio: false }
       });
       activeCharts.push(chart);
     }
 
     // ==================== 15. INISIALISASI SAAT HALAMAN DIMUAT ====================
-        // ==================== KONEKSI GOOGLE SHEETS ====================
-    const LINK_WEB_APP = "https://script.google.com/macros/s/AKfycbzlR1gePaOjY0xZw5UsiKxl1OMVcOoXzATQrYUn2NTgvzG2l_I177YkvAWYySJmbtrBdQ/exec";
-
-    // 1. Mengambil data dari Google Sheets saat web dibuka
-    async function ambilDataDariSheet() {
-      try {
-        const respon = await fetch(LINK_WEB_APP);
-        const hasil = await respon.json();
-
-        if (hasil.status === "ok" && hasil.data) {
-          // Cari nama penyimpanan yang dipakai aplikasi ini di browser
-          let kunciPenyimpanan = Object.keys(localStorage).find(k => {
-            try { return JSON.parse(localStorage.getItem(k)).className !== undefined; } 
-            catch (e) { return false; }
-          }) || "cakra_digital_data";
-
-          // Masukkan data dari Sheet ke aplikasi
-          localStorage.setItem(kunciPenyimpanan, JSON.stringify(hasil.data));
-          loadFromPermanentStorage();
-          updateClassBrandTitles();
-        }
-      } catch (error) {
-        console.log("Sedang memakai data lokal:", error);
-      }
-    }
-
-    // 2. Otomatis mengirim data ke Google Sheets setiap kali ada perubahan
-    const simpanLokalAsli = localStorage.setItem;
-    localStorage.setItem = function(kunci, isi) {
-      simpanLokalAsli.apply(this, arguments);
-      try {
-        const dataObjek = JSON.parse(isi);
-        // Pastikan yang dikirim adalah data aplikasi Cakra Digital
-        if (dataObjek && dataObjek.className !== undefined) {
-          fetch(LINK_WEB_APP, {
-            method: "POST",
-            body: JSON.stringify({ action: "save", data: dataObjek })
-          });
-        }
-      } catch (e) {}
-    };
-
-    // Jalankan saat halaman pertama kali dimuat
     window.onload = function() {
       loadFromPermanentStorage();
       updateClassBrandTitles();
-      ambilDataDariSheet();
+      // Sinkronkan data dari Google Sheets di latar belakang saat aplikasi dibuka
+      if (state.googleSheetUrl) {
+        pullDataFromGoogleSheet(true);
+      }
     };
   </script>
 </body>
 </html>
-
