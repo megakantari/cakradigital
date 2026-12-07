@@ -3847,11 +3847,55 @@
     }
 
     // ==================== 15. INISIALISASI SAAT HALAMAN DIMUAT ====================
+        // ==================== KONEKSI GOOGLE SHEETS ====================
+    const LINK_WEB_APP = "https://script.google.com/macros/s/AKfycbzlR1gePaOjY0xZw5UsiKxl1OMVcOoXzATQrYUn2NTgvzG2l_I177YkvAWYySJmbtrBdQ/exec";
+
+    // 1. Mengambil data dari Google Sheets saat web dibuka
+    async function ambilDataDariSheet() {
+      try {
+        const respon = await fetch(LINK_WEB_APP);
+        const hasil = await respon.json();
+
+        if (hasil.status === "ok" && hasil.data) {
+          // Cari nama penyimpanan yang dipakai aplikasi ini di browser
+          let kunciPenyimpanan = Object.keys(localStorage).find(k => {
+            try { return JSON.parse(localStorage.getItem(k)).className !== undefined; } 
+            catch (e) { return false; }
+          }) || "cakra_digital_data";
+
+          // Masukkan data dari Sheet ke aplikasi
+          localStorage.setItem(kunciPenyimpanan, JSON.stringify(hasil.data));
+          loadFromPermanentStorage();
+          updateClassBrandTitles();
+        }
+      } catch (error) {
+        console.log("Sedang memakai data lokal:", error);
+      }
+    }
+
+    // 2. Otomatis mengirim data ke Google Sheets setiap kali ada perubahan
+    const simpanLokalAsli = localStorage.setItem;
+    localStorage.setItem = function(kunci, isi) {
+      simpanLokalAsli.apply(this, arguments);
+      try {
+        const dataObjek = JSON.parse(isi);
+        // Pastikan yang dikirim adalah data aplikasi Cakra Digital
+        if (dataObjek && dataObjek.className !== undefined) {
+          fetch(LINK_WEB_APP, {
+            method: "POST",
+            body: JSON.stringify({ action: "save", data: dataObjek })
+          });
+        }
+      } catch (e) {}
+    };
+
+    // Jalankan saat halaman pertama kali dimuat
     window.onload = function() {
-      https://script.google.com/macros/s/AKfycbzlR1gePaOjY0xZw5UsiKxl1OMVcOoXzATQrYUn2NTgvzG2l_I177YkvAWYySJmbtrBdQ/exec
       loadFromPermanentStorage();
       updateClassBrandTitles();
+      ambilDataDariSheet();
     };
   </script>
 </body>
 </html>
+
